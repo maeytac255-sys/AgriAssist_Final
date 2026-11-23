@@ -34,6 +34,28 @@ class AppNavigation extends StatelessWidget {
     final auth = context.watch<AuthService>();
     final location = GoRouterState.of(context).uri.path;
     final user = auth.user;
+    final avatarPath = user?.avatarUrl?.trim();
+    final resolvedAvatarUrl = avatarPath == null || avatarPath.isEmpty
+        ? null
+        : auth.api.resolveUrl(avatarPath);
+    final avatarUri = resolvedAvatarUrl == null
+        ? null
+        : Uri.tryParse(resolvedAvatarUrl);
+    final profileAvatar =
+        avatarUri != null &&
+            (avatarUri.scheme == 'http' || avatarUri.scheme == 'https') &&
+            avatarUri.hasAuthority &&
+            avatarUri.host.isNotEmpty
+        ? Image.network(
+            avatarUri.toString(),
+            fit: BoxFit.cover,
+            loadingBuilder: (_, child, progress) => progress == null
+                ? child
+                : const SafeAssetImage('assets/images/farmer_profile.png'),
+            errorBuilder: (_, _, _) =>
+                const SafeAssetImage('assets/images/farmer_profile.png'),
+          )
+        : const SafeAssetImage('assets/images/farmer_profile.png');
     return ColoredBox(
       color: AppColors.sidebar,
       child: SafeArea(
@@ -51,10 +73,13 @@ class AppNavigation extends StatelessWidget {
                   CircleAvatar(
                     radius: 22,
                     backgroundColor: AppColors.activeNav,
-                    backgroundImage: const AssetImage(
-                      'assets/images/farmer_profile.png',
+                    child: ClipOval(
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: profileAvatar,
+                      ),
                     ),
-                    onBackgroundImageError: (_, _) {},
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -62,11 +87,16 @@ class AppNavigation extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          user?.fullName ?? 'Guest',
+                          user?.fullName ??
+                              (auth.ready ? '' : 'Loading profile...'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                         Text(
-                          user?.userType ?? 'Farmer',
+                          user?.userType ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: AppColors.muted,
                             fontSize: 12,
