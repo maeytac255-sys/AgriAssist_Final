@@ -1,0 +1,18 @@
+Existing AgriAssist Class,Additional IP102 Class,Taxonomic Relationship,Recommended Action,Reason
+Brown Planthopper,Small Brown Planthopper,Different Delphacidae species; commonly Nilaparvata lugens vs Laodelphax striatellus,KEEP AS SEPARATE CLASSES,Similar common names do not indicate the same species and merging would erase species identity
+Brown Planthopper,White-backed Planthopper,Different Delphacidae species; commonly Nilaparvata lugens vs Sogatella furcifera,KEEP AS SEPARATE CLASSES,Distinct rice-pest species with different biological identities
+Stem Borer,Yellow Rice Borer,Potential broad category versus specific species; Yellow Rice Borer commonly Scirpophaga incertulas,POSSIBLE MERGE — REQUIRES EXPERT APPROVAL,Existing Stem Borer labels do not establish which species are included
+Whorl Maggot,Paddy Stem Maggot,Relationship unresolved from common names and annotations,REQUIRES TAXONOMIC VERIFICATION,Damage terms differ but the IP102 label has no authoritative scientific name
+Brown Planthopper,Rice Leaf Caterpillar,No direct equivalent,NO DIRECT EQUIVALENT,Different pest group and no verified taxonomic equivalence
+Brown Planthopper,Rice Gall Midge,No direct equivalent,NO DIRECT EQUIVALENT,Different pest group and no verified taxonomic equivalence
+Brown Planthopper,Rice Stemfly,No direct equivalent established,REQUIRES TAXONOMIC VERIFICATION,IP102 common name is ambiguous
+Brown Planthopper,Rice Water Weevil,No direct equivalent,NO DIRECT EQUIVALENT,Different pest group and no verified taxonomic equivalence
+Brown Planthopper,Grain Spreader Thrips,No direct equivalent established,REQUIRES TAXONOMIC VERIFICATION,Exact organism behind the common name is not established
+Leaf Folder,Rice Leaf Caterpillar,Potentially different larval pests; exact species unresolved,REQUIRES TAXONOMIC VERIFICATION,Visual or host similarity is insufficient for merging
+Stem Borer,Paddy Stem Maggot,Potential damage-location overlap; species relationship unresolved,REQUIRES TAXONOMIC VERIFICATION,Common names and labels do not establish synonymy
+Stem Borer,Rice Stemfly,Potential damage-location overlap; species relationship unresolved,REQUIRES TAXONOMIC VERIFICATION,Common name is not sufficient to map to Stem Borer
+Whorl Maggot,Rice Stemfly,Possibly different fly/maggot categories; exact species unresolved,REQUIRES TAXONOMIC VERIFICATION,No authoritative species mapping in the local annotations
+Rice Bug,Rice Water Weevil,No direct equivalent,NO DIRECT EQUIVALENT,Different pest groups and feeding biology
+Rice Bug,Grain Spreader Thrips,No direct equivalent,NO DIRECT EQUIVALENT,Different pest groups and no verified equivalence
+Leaf Folder,Rice Gall Midge,No direct equivalent,NO DIRECT EQUIVALENT,Different pest groups and damage syndromes
+Whorl Maggot,Rice Gall Midge,No direct equivalent,NO DIRECT EQUIVALENT,Different pest groups and no verified equivalence
