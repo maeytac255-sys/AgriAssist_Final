@@ -110,6 +110,17 @@ class ApiClient {
     );
   }
 
+  Future<void> requestPasswordReset(String email) async {
+    await post('/api/auth/forgot-password', {'email': email});
+  }
+
+  Future<void> resetPassword(String token, String newPassword) async {
+    await post('/api/auth/reset-password', {
+      'token': token,
+      'new_password': newPassword,
+    });
+  }
+
   Future<Map<String, dynamic>> register(Map<String, dynamic> payload) async {
     return Map<String, dynamic>.from(
       await post('/api/auth/register', payload) as Map,
@@ -389,6 +400,10 @@ class ApiClient {
   }
 
   Future<void> deleteHistory(int id) async {
-    await post('/api/history/delete', {'id': id});
+    final response = await http.delete(
+      _uri('/api/history/$id'),
+      headers: _headers(json: false),
+    );
+    _decode(response);
   }
 }

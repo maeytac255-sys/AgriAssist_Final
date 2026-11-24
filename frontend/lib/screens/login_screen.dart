@@ -56,6 +56,21 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  Future<void> _showForgotPassword() async {
+    final reset = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _PasswordResetDialog(),
+    );
+    if (reset == true && mounted) {
+      _password.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password updated. Sign in with your new password.'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final form = Padding(
@@ -99,20 +114,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 const Text('Remember Me'),
                 const Spacer(),
                 TextButton(
-                  onPressed: () {
-                    showDialog<void>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Forgot Password?'),
-                        content: const Text(
-                          'Password reset is not enabled on this server. Contact an administrator to restore access.',
-                        ),
-                        actions: [
-                          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
-                        ],
-                      ),
-                    );
-                  },
+                  onPressed: _showForgotPassword,
                   child: const Text('Forgot Password?'),
                 ),
               ],
@@ -246,6 +248,201 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PasswordResetDialog extends StatefulWidget {
+  const _PasswordResetDialog();
+
+  @override
+  State<_PasswordResetDialog> createState() => _PasswordResetDialogState();
+}
+
+class _PasswordResetDialogState extends State<_PasswordResetDialog> {
+  final _email = TextEditingController();
+  final _token = TextEditingController();
+  final _password = TextEditingController();
+  final _confirmation = TextEditingController();
+  bool _requested = false;
+  bool _loading = false;
+  bool _obscurePassword = true;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _token.dispose();
+    _password.dispose();
+    _confirmation.dispose();
+    super.dispose();
+  }
+
+  Future<void> _requestReset() async {
+    final email = _email.text.trim();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      setState(() => _error = 'Enter a valid email address.');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await context.read<AuthService>().api.requestPasswordReset(email);
+      if (mounted) setState(() => _requested = true);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(
+          () =>
+              _error = 'Unable to reach the AgriAssist API. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _submitReset() async {
+    final token = _token.text.trim();
+    final password = _password.text;
+    if (token.isEmpty) {
+      setState(() => _error = 'Enter the reset token from your email.');
+      return;
+    }
+    if (password.length < 8) {
+      setState(() => _error = 'Password must contain at least 8 characters.');
+      return;
+    }
+    if (password != _confirmation.text) {
+      setState(() => _error = 'The passwords do not match.');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await context.read<AuthService>().api.resetPassword(token, password);
+      if (mounted) Navigator.of(context).pop(true);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(
+          () =>
+              _error = 'Unable to reach the AgriAssist API. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Reset your password'),
+      content: SingleChildScrollView(
+        child: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _email,
+                enabled: !_requested && !_loading,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'Registered email address',
+                  prefixIcon: Icon(Icons.email_outlined),
+                ),
+              ),
+              if (_requested) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'If an account exists for that email, the recovery request has been received. If a reset token arrives, enter it below.',
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _token,
+                  enabled: !_loading,
+                  decoration: const InputDecoration(
+                    labelText: 'Reset token',
+                    prefixIcon: Icon(Icons.key_outlined),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _password,
+                  enabled: !_loading,
+                  obscureText: _obscurePassword,
+                  decoration: InputDecoration(
+                    labelText: 'New password',
+                    prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(
+                      onPressed: () =>
+                          setState(() => _obscurePassword = !_obscurePassword),
+                      icon: Icon(
+                        _obscurePassword
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _confirmation,
+                  enabled: !_loading,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm new password',
+                    prefixIcon: Icon(Icons.lock_outline),
+                  ),
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _loading ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        if (_requested)
+          TextButton(
+            onPressed: _loading ? null : _requestReset,
+            child: const Text('Resend token'),
+          ),
+        FilledButton(
+          onPressed: _loading
+              ? null
+              : _requested
+              ? _submitReset
+              : _requestReset,
+          child: Text(
+            _loading
+                ? 'Please wait...'
+                : _requested
+                ? 'Update password'
+                : 'Send reset token',
+          ),
+        ),
+      ],
     );
   }
 }

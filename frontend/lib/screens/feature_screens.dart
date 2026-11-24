@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/pest_catalog.dart';
 import '../models/models.dart';
 import '../models/selected_image.dart';
+import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_shell.dart';
@@ -4716,10 +4717,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool showLoading = true}) async {
     if (mounted) {
       setState(() {
-        _loading = true;
+        if (showLoading) _loading = true;
         _error = null;
       });
     }
@@ -4727,6 +4728,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
     try {
       final items = await auth.api.history();
       if (mounted) setState(() => _items = items);
+    } on ApiException catch (error) {
+      if (error.status == 401) {
+        await auth.logout();
+        if (mounted) context.go('/login');
+      }
+      if (mounted) setState(() => _error = error.toString());
     } on Exception catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -4809,16 +4816,36 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
 
     setState(() => _deletingIds.add(item.id));
+    final auth = context.read<AuthService>();
     try {
-      await context.read<AuthService>().api.deleteHistory(item.id);
+      await auth.api.deleteHistory(item.id);
       if (!mounted) return;
       setState(() {
         _items = _items.where((record) => record.id != item.id).toList();
         _deletingIds.remove(item.id);
+        if (_pestFilter != 'All Pests' &&
+            !_items.any((record) => _pestName(record) == _pestFilter)) {
+          _pestFilter = 'All Pests';
+        }
       });
+      await _load(showLoading: false);
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Identification history deleted.')),
       );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _deletingIds.remove(item.id));
+      if (error.status == 401) {
+        await auth.logout();
+        if (mounted) context.go('/login');
+      }
+      if (!mounted) return;
+      final message = error.status == 401
+          ? 'Your session expired. Please sign in again.'
+          : 'Could not delete identification: $error';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     } on Exception catch (error) {
       if (!mounted) return;
       setState(() => _deletingIds.remove(item.id));
@@ -5190,6 +5217,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     required IconData icon,
     required ValueChanged<String> onChanged,
   }) => DropdownButtonFormField<String>(
+    key: ValueKey('${values.join('|')}::$value'),
     initialValue: values.contains(value) ? value : values.first,
     isExpanded: true,
     decoration: InputDecoration(

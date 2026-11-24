@@ -1,6 +1,12 @@
+import hashlib
+import hmac
 import json
 import logging
 import os
+import re
+import secrets
+import smtplib
+import ssl
 import uuid
 import urllib.error
 import urllib.parse
@@ -8,6 +14,8 @@ import urllib.request
 import jwt
 
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formataddr
 from io import BytesIO
 from typing import Optional
 
@@ -27,7 +35,7 @@ from fastapi import (
 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -67,6 +75,12 @@ SECRET = os.getenv(
 
 ALGO = "HS256"
 TOKEN_HOURS = 8
+PASSWORD_RESET_TOKEN_MINUTES = 30
+PASSWORD_RESET_EMAIL_LIMIT = 3
+PASSWORD_RESET_EMAIL_WINDOW_MINUTES = 15
+PASSWORD_RESET_IP_LIMIT = 10
+PASSWORD_RESET_IP_WINDOW_HOURS = 1
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 # ============================================================
@@ -225,6 +239,7 @@ def make_token(user):
     payload = {
         "sub": str(user["id"]),
         "role": user["user_type"],
+        "ver": int(user.get("auth_version") or 0),
         "iat": now,
         "exp": now + timedelta(hours=TOKEN_HOURS),
     }
@@ -270,10 +285,12 @@ def current_user(
         )
 
         uid = int(payload["sub"])
+        token_version = int(payload.get("ver", 0))
 
     except (
         jwt.PyJWTError,
         ValueError,
+        TypeError,
         KeyError
     ):
 
@@ -291,7 +308,8 @@ def current_user(
             email,
             user_type,
             location,
-            avatar_filename
+            avatar_filename,
+            auth_version
         FROM users
         WHERE id = %s
         """,
@@ -303,6 +321,12 @@ def current_user(
         raise HTTPException(
             status_code=401,
             detail="User not found"
+        )
+
+    if token_version != int(user.get("auth_version") or 0):
+        raise HTTPException(
+            status_code=401,
+            detail="Session expired. Please sign in again."
         )
 
     return user
@@ -707,6 +731,7 @@ def login(payload: dict):
         "email": user["email"],
         "user_type": user["user_type"],
         "location": user["location"],
+        "auth_version": int(user.get("auth_version") or 0),
     }
 
     token = make_token(
@@ -718,6 +743,313 @@ def login(payload: dict):
         "token_type": "bearer",
         "user": _safe_user(user)
     }
+
+
+# ============================================================
+# PASSWORD RESET
+# ============================================================
+
+def _password_reset_email_settings():
+    host = os.getenv("SMTP_HOST", "").strip()
+    port_value = os.getenv("SMTP_PORT", "").strip()
+    from_email = os.getenv("SMTP_FROM_EMAIL", "").strip()
+    username = os.getenv("SMTP_USERNAME", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+
+    if not host or not port_value or not from_email:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Password reset email is not configured. Set SMTP_HOST, "
+                "SMTP_PORT, and SMTP_FROM_EMAIL in the backend environment."
+            )
+        )
+
+    try:
+        port = int(port_value)
+    except ValueError:
+        raise HTTPException(
+            status_code=503,
+            detail="Password reset email is not configured: SMTP_PORT must be a number."
+        )
+
+    if (username and not password) or (password and not username):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Password reset email is not configured: set both "
+                "SMTP_USERNAME and SMTP_PASSWORD, or leave both empty."
+            )
+        )
+
+    return {
+        "host": host,
+        "port": port,
+        "from_email": from_email,
+        "from_name": os.getenv("SMTP_FROM_NAME", "AgriAssist").strip() or "AgriAssist",
+        "username": username,
+        "password": password,
+    }
+
+
+def _send_password_reset_email(email, token, settings):
+    message = EmailMessage()
+    message["Subject"] = "Your AgriAssist password reset token"
+    message["From"] = formataddr((settings["from_name"], settings["from_email"]))
+    message["To"] = email
+    message.set_content(
+        "A password reset was requested for your AgriAssist account.\n\n"
+        "Enter this one-time token in the Forgot Password form in AgriAssist:\n\n"
+        f"{token}\n\n"
+        "The token expires in 30 minutes. If you did not request this change, "
+        "you can ignore this email."
+    )
+
+    context = ssl.create_default_context()
+    if settings["port"] == 465:
+        with smtplib.SMTP_SSL(
+            settings["host"],
+            settings["port"],
+            timeout=15,
+            context=context
+        ) as server:
+            if settings["username"]:
+                server.login(settings["username"], settings["password"])
+            server.send_message(message)
+    else:
+        with smtplib.SMTP(
+            settings["host"],
+            settings["port"],
+            timeout=15
+        ) as server:
+            server.starttls(context=context)
+            if settings["username"]:
+                server.login(settings["username"], settings["password"])
+            server.send_message(message)
+
+
+def _password_reset_fingerprint(purpose, value):
+    return hmac.new(
+        SECRET.encode("utf-8"),
+        f"{purpose}:{value}".encode("utf-8"),
+        hashlib.sha256
+    ).hexdigest()
+
+
+def _create_password_reset_request(email, client_ip):
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    email_hash = _password_reset_fingerprint("email", email)
+    ip_hash = _password_reset_fingerprint("ip", client_ip)
+    conn = db()
+
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            for lock_key in sorted((f"email:{email_hash}", f"ip:{ip_hash}")):
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (lock_key,)
+                )
+
+            cur.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM password_reset_requests
+                WHERE email_hash = %s
+                  AND created_at >= CURRENT_TIMESTAMP - (%s * INTERVAL '1 minute')
+                """,
+                (email_hash, PASSWORD_RESET_EMAIL_WINDOW_MINUTES)
+            )
+            email_count = int(cur.fetchone()["count"])
+            cur.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM password_reset_requests
+                WHERE ip_hash = %s
+                  AND created_at >= CURRENT_TIMESTAMP - (%s * INTERVAL '1 hour')
+                """,
+                (ip_hash, PASSWORD_RESET_IP_WINDOW_HOURS)
+            )
+            ip_count = int(cur.fetchone()["count"])
+            if (
+                email_count >= PASSWORD_RESET_EMAIL_LIMIT
+                or ip_count >= PASSWORD_RESET_IP_LIMIT
+            ):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many password reset requests. Please try again later."
+                )
+
+            cur.execute(
+                "SELECT id FROM users WHERE email = %s",
+                (email,),
+            )
+            user = cur.fetchone()
+
+            cur.execute(
+                """
+                DELETE FROM password_reset_requests
+                WHERE created_at < CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                """
+            )
+
+            if user:
+                cur.execute(
+                    """
+                    UPDATE password_reset_requests
+                    SET used_at = CURRENT_TIMESTAMP
+                    WHERE user_id = %s
+                      AND token_hash IS NOT NULL
+                      AND used_at IS NULL
+                    """,
+                    (user["id"],)
+                )
+
+            cur.execute(
+                """
+                INSERT INTO password_reset_requests (
+                    user_id,
+                    email_hash,
+                    ip_hash,
+                    token_hash,
+                    expires_at
+                )
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    user["id"] if user else None,
+                    email_hash,
+                    ip_hash,
+                    token_hash if user else None,
+                    (
+                        datetime.now(timezone.utc)
+                        + timedelta(minutes=PASSWORD_RESET_TOKEN_MINUTES)
+                    ) if user else None,
+                )
+            )
+            request_id = cur.fetchone()["id"]
+        conn.commit()
+        return request_id, (token if user else None)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(payload: dict, request: Request):
+    email = str(payload.get("email", "")).strip().lower()
+    if len(email) > 254 or not EMAIL_PATTERN.fullmatch(email):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid email address."
+        )
+
+    settings = _password_reset_email_settings()
+    client_ip = request.client.host if request.client else "unknown"
+    request_id, token = _create_password_reset_request(email, client_ip)
+
+    if token is not None:
+        try:
+            _send_password_reset_email(email, token, settings)
+        except (smtplib.SMTPException, OSError, TimeoutError):
+            q(
+                """
+                UPDATE password_reset_requests
+                SET used_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (request_id,),
+                commit=True
+            )
+            logger.exception("Password reset email delivery failed.")
+
+    return {
+        "message": (
+            "If an account exists for that email, the recovery request has "
+            "been received. If a reset token arrives, enter it below."
+        )
+    }
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(payload: dict):
+    token = str(payload.get("token", "")).strip()
+    new_password = str(payload.get("new_password", ""))
+
+    if not token or len(token) > 256:
+        raise HTTPException(
+            status_code=400,
+            detail="The password reset token is invalid or expired."
+        )
+    if len(new_password) < 8:
+        raise HTTPException(
+            status_code=400,
+            detail="Password must contain at least 8 characters."
+        )
+
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    conn = db()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, user_id
+                FROM password_reset_requests
+                WHERE token_hash = %s
+                  AND user_id IS NOT NULL
+                  AND used_at IS NULL
+                  AND expires_at > CURRENT_TIMESTAMP
+                FOR UPDATE
+                """,
+                (token_hash,)
+            )
+            reset_request = cur.fetchone()
+            if not reset_request:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The password reset token is invalid or expired."
+                )
+
+            cur.execute(
+                """
+                UPDATE users
+                SET
+                    password_hash = %s,
+                    auth_version = auth_version + 1
+                WHERE id = %s
+                """,
+                (
+                    generate_password_hash(new_password),
+                    reset_request["user_id"],
+                )
+            )
+            if cur.rowcount != 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The password reset token is invalid or expired."
+                )
+
+            cur.execute(
+                """
+                UPDATE password_reset_requests
+                SET used_at = CURRENT_TIMESTAMP
+                WHERE user_id = %s
+                  AND token_hash IS NOT NULL
+                  AND used_at IS NULL
+                """,
+                (reset_request["user_id"],)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return {"message": "Password updated. Please sign in with your new password."}
 
 
 # ============================================================
@@ -1578,6 +1910,30 @@ def history(
             user["id"],
         )
     )
+
+
+@app.delete("/api/history/{identification_id}", status_code=204)
+def delete_history(
+    identification_id: int,
+    user: dict = Depends(current_user)
+):
+    deleted = q(
+        """
+        DELETE FROM identifications
+        WHERE id = %s
+          AND user_id = %s
+        RETURNING id
+        """,
+        (identification_id, user["id"]),
+        one=True,
+        commit=True
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Identification not found"
+        )
+    return Response(status_code=204)
 
 
 # ============================================================
