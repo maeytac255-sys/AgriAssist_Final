@@ -189,6 +189,7 @@ class CommunityPost {
     this.userType,
     this.imageUrl,
     this.createdAt,
+    this.isOwner = false,
   });
 
   final int id;
@@ -199,6 +200,7 @@ class CommunityPost {
   final String? userType;
   final String? imageUrl;
   final DateTime? createdAt;
+  final bool isOwner;
 
   factory CommunityPost.fromJson(Map<String, dynamic> json) {
     return CommunityPost(
@@ -212,6 +214,7 @@ class CommunityPost {
       createdAt: json['created_at'] == null
           ? null
           : DateTime.tryParse(json['created_at'].toString()),
+      isOwner: json['is_owner'] as bool? ?? false,
     );
   }
 }

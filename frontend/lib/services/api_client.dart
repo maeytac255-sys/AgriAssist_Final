@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:http_parser/http_parser.dart';
@@ -19,20 +20,28 @@ class ApiException implements Exception {
 }
 
 class ApiClient {
-  ApiClient({String? baseUrl})
-    : baseUrl =
-          baseUrl ??
-          const String.fromEnvironment(
-            'API_BASE_URL',
+  ApiClient({String? baseUrl}) : baseUrl = _resolveBaseUrl(baseUrl);
 
-            defaultValue: 'http://127.0.0.1:8000',
-          );
+  static String _resolveBaseUrl(String? baseUrl) {
+    final configured =
+        baseUrl ??
+        const String.fromEnvironment('API_BASE_URL', defaultValue: '').trim();
+    final trimmed = configured.trim().replaceFirst(RegExp(r'/+$'), '');
+    return trimmed.isNotEmpty
+        ? trimmed
+        : kIsWeb
+        ? 'http://127.0.0.1:8000'
+        : defaultTargetPlatform == TargetPlatform.android
+        ? 'http://10.0.2.2:8000'
+        : 'http://127.0.0.1:8000';
+  }
 
   final String baseUrl;
 
   String? token;
 
-  Uri _uri(String path) => Uri.parse('$baseUrl$path');
+  Uri _uri(String path) =>
+      Uri.parse('$baseUrl/${path.replaceFirst(RegExp(r'^/+'), '')}');
 
   Map<String, String> _headers({bool json = true}) {
     final headers = <String, String>{};
@@ -205,7 +214,7 @@ class ApiClient {
       ..fields['content'] = content
       ..fields['category'] = category;
     if (token != null && token!.isNotEmpty) {
-      request.headers['Authorization'] = '******';
+      request.headers['Authorization'] = 'Bearer $token';
     }
 
     final bytes = image.bytes;
@@ -234,6 +243,67 @@ class ApiClient {
     final response = await http.Response.fromStream(streamed);
     final body = _decode(response);
     return CommunityPost.fromJson(Map<String, dynamic>.from(body as Map));
+  }
+
+  Future<CommunityPost> updatePost(
+    int id,
+    String title,
+    String content,
+    String category, {
+    SelectedImage? image,
+  }) async {
+    final path = '/api/community/$id';
+    if (image == null) {
+      final body = await put(path, {
+        'title': title,
+        'content': content,
+        'category': category,
+      });
+      return CommunityPost.fromJson(Map<String, dynamic>.from(body as Map));
+    }
+
+    final request = http.MultipartRequest('PUT', _uri(path))
+      ..fields['title'] = title
+      ..fields['content'] = content
+      ..fields['category'] = category;
+    if (token != null && token!.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+
+    final bytes = image.bytes;
+    if (bytes.isEmpty) {
+      throw ApiException('Could not read the selected image.');
+    }
+    if (bytes.length > 5 * 1024 * 1024) {
+      throw ApiException('Images must be 5 MB or smaller.');
+    }
+    final mime = switch (image.extension?.toLowerCase()) {
+      'jpg' || 'jpeg' => 'jpeg',
+      'png' => 'png',
+      'webp' => 'webp',
+      _ => throw ApiException('Choose a JPG, JPEG, PNG, or WEBP image.'),
+    };
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'image',
+        bytes,
+        filename: image.name,
+        contentType: MediaType('image', mime),
+      ),
+    );
+
+    final streamed = await request.send();
+    final response = await http.Response.fromStream(streamed);
+    final body = _decode(response);
+    return CommunityPost.fromJson(Map<String, dynamic>.from(body as Map));
+  }
+
+  Future<void> deletePost(int id) async {
+    final response = await http.delete(
+      _uri('/api/community/$id'),
+      headers: _headers(json: false),
+    );
+    _decode(response);
   }
 
   Future<List<IdentificationRecord>> history() async {

@@ -75,3 +75,20 @@ reports/cleanup/backups/
 .history/
 .idea/
 backend/.git/
+
+# Local APK build diagnostics and archives
+frontend/android/.gradle.zip
+frontend/apk_build_log.txt
+frontend/apk_error.txt
+frontend/apk_no_daemon.txt
+frontend/apk_build_after_restart.txt
+frontend/arm_build_after_restart.txt
+frontend/arm_build_test.txt
+frontend/cmd_arm_build.txt
+
+# Local academic deliverables - not required for APK build
+/AgriAssist_*.docx
+/AgriAssist_*.pptx
+
+# Local academic document
+academic_deliverables/final/AgriAssist_Project_Paper_CHAPTERS_II_III.docx

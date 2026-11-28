@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS password_reset_requests (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS user_notification_preferences (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    pest_alert_notifications BOOLEAN NOT NULL DEFAULT TRUE,
+    agricultural_tips_updates BOOLEAN NOT NULL DEFAULT TRUE,
+    community_activity BOOLEAN NOT NULL DEFAULT FALSE
+);
+
 CREATE INDEX IF NOT EXISTS idx_password_reset_email_created
     ON password_reset_requests (email_hash, created_at);
 CREATE INDEX IF NOT EXISTS idx_password_reset_ip_created

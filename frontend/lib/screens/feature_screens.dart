@@ -2342,6 +2342,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
   String _selectedCategory = 'All Posts';
   String? _selectedTopic;
   int? _memberCount;
+  final Set<int> _deletingPostIds = {};
 
   @override
   void initState() {
@@ -2428,7 +2429,10 @@ class _CommunityScreenState extends State<CommunityScreen> {
     return {for (final entry in sorted.take(6)) entry.key: entry.value};
   }
 
-  Future<void> _showCreatePost({String initialCategory = 'Questions'}) async {
+  Future<void> _showCreatePost({
+    String initialCategory = 'Questions',
+    CommunityPost? editPost,
+  }) async {
     final auth = context.read<AuthService>();
     if (!auth.isLoggedIn) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2441,23 +2445,84 @@ class _CommunityScreenState extends State<CommunityScreen> {
     }
 
     var category =
-        _categories.contains(initialCategory) && initialCategory != 'All Posts'
-        ? initialCategory
+        _categories.contains(editPost?.category ?? initialCategory) &&
+            (editPost?.category ?? initialCategory) != 'All Posts'
+        ? editPost?.category ?? initialCategory
         : 'Questions';
     final created = await showDialog<bool>(
       context: context,
       builder: (_) => _CreateCommunityPostDialog(
         initialCategory: category,
-        onSubmit: auth.api.createPost,
+        initialPost: editPost,
+        onSubmit: editPost == null
+            ? auth.api.createPost
+            : (title, content, category, {image}) => auth.api.updatePost(
+                editPost.id,
+                title,
+                content,
+                category,
+                image: image,
+              ),
       ),
     );
     if (created == true && mounted) {
       await _load();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Post created successfully.')),
+          SnackBar(
+            content: Text(
+              editPost == null
+                  ? 'Post created successfully.'
+                  : 'Post updated successfully.',
+            ),
+          ),
         );
       }
+    }
+  }
+
+  Future<void> _deletePost(CommunityPost post) async {
+    if (_deletingPostIds.contains(post.id)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete community post?'),
+        content: const Text(
+          'This will permanently remove your post from the community.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deletingPostIds.add(post.id));
+    try {
+      await context.read<AuthService>().api.deletePost(post.id);
+      if (!mounted) return;
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Post deleted successfully.')),
+        );
+      }
+    } on Exception catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not delete post: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _deletingPostIds.remove(post.id));
     }
   }
 
@@ -2780,6 +2845,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
             timestamp: posts[index].createdAt == null
                 ? 'Recently'
                 : _formatRelativeTime(posts[index].createdAt!),
+            onEdit: () => _showCreatePost(editPost: posts[index]),
+            onDelete: () => _deletePost(posts[index]),
             onTopicTap: (topic) => setState(() {
               _searchController.clear();
               _selectedTopic = topic;
@@ -3001,9 +3068,11 @@ class _CreateCommunityPostDialog extends StatefulWidget {
   const _CreateCommunityPostDialog({
     required this.initialCategory,
     required this.onSubmit,
+    this.initialPost,
   });
 
   final String initialCategory;
+  final CommunityPost? initialPost;
   final Future<CommunityPost> Function(
     String title,
     String content,
@@ -3025,13 +3094,21 @@ class _CreateCommunityPostDialogState
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _contentController = TextEditingController();
-  late String _category = widget.initialCategory;
+  late String _category =
+      widget.initialPost?.category ?? widget.initialCategory;
   SelectedImage? _imageFile;
   Uint8List? _imageBytes;
   bool _submitting = false;
   bool _pickingImage = false;
   String? _submitError;
   String? _imageError;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController.text = widget.initialPost?.title ?? '';
+    _contentController.text = widget.initialPost?.content ?? '';
+  }
 
   @override
   void dispose() {
@@ -3282,7 +3359,13 @@ class _CreateCommunityPostDialogState
     return AlertDialog(
       title: Row(
         children: [
-          const Expanded(child: Text('Create a community post')),
+          Expanded(
+            child: Text(
+              widget.initialPost == null
+                  ? 'Create a community post'
+                  : 'Edit community post',
+            ),
+          ),
           IconButton(
             tooltip: 'Close',
             onPressed: _submitting ? null : () => Navigator.of(context).pop(),
@@ -3358,8 +3441,12 @@ class _CreateCommunityPostDialogState
                   const SizedBox(height: 4),
                   Text(
                     _imageFile == null
-                        ? 'Publishing post…'
-                        : 'Publishing post and uploading image…',
+                        ? widget.initialPost == null
+                              ? 'Publishing post…'
+                              : 'Saving changes…'
+                        : widget.initialPost == null
+                        ? 'Publishing post and uploading image…'
+                        : 'Saving changes and uploading image…',
                     style: const TextStyle(
                       fontSize: 12,
                       color: AppColors.muted,
@@ -3391,7 +3478,7 @@ class _CreateCommunityPostDialogState
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Text('Publish'),
+              : Text(widget.initialPost == null ? 'Publish' : 'Save Changes'),
         ),
       ],
     );
@@ -3469,11 +3556,15 @@ class _CommunityCard extends StatelessWidget {
   const _CommunityCard({
     required this.post,
     required this.timestamp,
+    required this.onEdit,
+    required this.onDelete,
     required this.onTopicTap,
   });
 
   final CommunityPost post;
   final String timestamp;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
   final ValueChanged<String> onTopicTap;
 
   @override
@@ -3573,6 +3664,32 @@ class _CommunityCard extends StatelessWidget {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                ),
+              if (post.isOwner)
+                PopupMenuButton<String>(
+                  tooltip: 'Post options',
+                  onSelected: (value) {
+                    if (value == 'edit') onEdit();
+                    if (value == 'delete') onDelete();
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(
+                      value: 'edit',
+                      child: ListTile(
+                        leading: Icon(Icons.edit_outlined),
+                        title: Text('Edit post'),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: ListTile(
+                        leading: Icon(Icons.delete_outline),
+                        title: Text('Delete post'),
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ],
                 ),
             ],
           ),
@@ -4841,9 +4958,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
         if (mounted) context.go('/login');
       }
       if (!mounted) return;
-      final message = error.status == 401
-          ? 'Your session expired. Please sign in again.'
-          : 'Could not delete identification: $error';
+      final message = switch (error.status) {
+        401 => 'Your session expired. Please sign in again.',
+        403 => 'You are not allowed to delete this identification.',
+        404 => 'This identification was not found. Refreshing your history.',
+        _ => 'Could not delete identification: $error',
+      };
+      if (error.status == 404) await _load(showLoading: false);
+      if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     } on Exception catch (error) {

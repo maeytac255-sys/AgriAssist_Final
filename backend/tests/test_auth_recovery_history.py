@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+import json
 import smtplib
 import unittest
 from unittest.mock import MagicMock, patch
@@ -71,6 +73,80 @@ class IdentificationHistoryDeleteTests(unittest.TestCase):
                 main.delete_history(41, {"id": 8})
 
         self.assertEqual(raised.exception.status_code, 404)
+
+
+class CommunityPostOwnershipTests(unittest.TestCase):
+    def test_list_marks_only_the_authenticated_user_posts_as_owned(self):
+        with patch.object(main, "q", return_value=[]) as query:
+            main.community({"id": 7})
+
+        self.assertIn("cp.user_id = %s AS is_owner", query.call_args.args[0])
+        self.assertEqual(query.call_args.args[1], (7,))
+
+    def test_delete_is_scoped_to_the_authenticated_owner(self):
+        with patch.object(main, "q", return_value={"image_path": None}) as query:
+            main.delete_community_post(41, {"id": 7})
+
+        sql, params = query.call_args.args[:2]
+        self.assertIn("WHERE id = %s AND user_id = %s", sql)
+        self.assertEqual(params, (41, 7))
+        self.assertTrue(query.call_args.kwargs["commit"])
+
+    def test_missing_or_unowned_post_returns_not_found(self):
+        with patch.object(main, "q", return_value=None):
+            with self.assertRaises(HTTPException) as raised:
+                main.delete_community_post(41, {"id": 8})
+
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_update_is_scoped_to_the_authenticated_owner(self):
+        async def receive():
+            return {
+                "type": "http.request",
+                "body": json.dumps(
+                    {
+                        "title": "Updated title",
+                        "content": "Updated content",
+                        "category": "Questions",
+                    }
+                ).encode(),
+                "more_body": False,
+            }
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "PUT",
+                "path": "/api/community/41",
+                "headers": [(b"content-type", b"application/json")],
+                "client": ("127.0.0.1", 12345),
+                "server": ("testserver", 80),
+                "scheme": "http",
+                "query_string": b"",
+            },
+            receive=receive,
+        )
+        updated = {
+            "id": 41,
+            "title": "Updated title",
+            "content": "Updated content",
+            "category": "Questions",
+            "image_path": None,
+        }
+        with patch.object(
+            main,
+            "q",
+            side_effect=[{"image_path": None}, updated],
+        ) as query:
+            result = asyncio.run(
+                main.update_community_post(41, request, {"id": 7})
+            )
+
+        update_sql, update_params = query.call_args.args[:2]
+        self.assertIn("WHERE id = %s AND user_id = %s", update_sql)
+        self.assertEqual(update_params[-2:], (41, 7))
+        self.assertEqual(result["title"], "Updated title")
+        self.assertTrue(result["is_owner"])
 
 
 class PasswordRecoveryTests(unittest.TestCase):

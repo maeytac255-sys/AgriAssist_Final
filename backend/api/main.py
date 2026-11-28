@@ -369,15 +369,42 @@ def _safe_user(user):
 def ensure_schema():
     statements = [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_filename VARCHAR(255)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_version INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE community_posts ADD COLUMN IF NOT EXISTS category VARCHAR(40) DEFAULT 'Experiences'",
         "ALTER TABLE community_posts ADD COLUMN IF NOT EXISTS image_path VARCHAR(255)",
         "ALTER TABLE tips ADD COLUMN IF NOT EXISTS category VARCHAR(40)",
+        """
+        CREATE TABLE IF NOT EXISTS password_reset_requests (
+            id BIGSERIAL PRIMARY KEY,
+            user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            email_hash CHAR(64) NOT NULL,
+            ip_hash CHAR(64) NOT NULL,
+            token_hash CHAR(64) UNIQUE,
+            expires_at TIMESTAMPTZ,
+            used_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_password_reset_email_created ON password_reset_requests (email_hash, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_password_reset_ip_created ON password_reset_requests (ip_hash, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_password_reset_created ON password_reset_requests (created_at)",
+        """
+        CREATE TABLE IF NOT EXISTS user_notification_preferences (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            pest_alert_notifications BOOLEAN NOT NULL DEFAULT TRUE,
+            agricultural_tips_updates BOOLEAN NOT NULL DEFAULT TRUE,
+            community_activity BOOLEAN NOT NULL DEFAULT FALSE
+        )
+        """,
     ]
     for sql in statements:
         try:
             q(sql, commit=True)
-        except Exception:
-            pass
+        except psycopg2.Error:
+            logger.exception(
+                "Could not ensure a database schema requirement; "
+                "dependent endpoints may be unavailable."
+            )
 
 
 ensure_schema()
@@ -1176,7 +1203,9 @@ def change_password(
     q(
         """
         UPDATE users
-        SET password_hash = %s
+        SET
+            password_hash = %s,
+            auth_version = auth_version + 1
         WHERE id = %s
         """,
         (generate_password_hash(new_password), user["id"]),
@@ -1242,6 +1271,110 @@ async def update_photo(
         commit=True
     )
     return {"message": "Photo updated", "user": _safe_user(row)}
+
+
+# ============================================================
+# PROFILE ACTIVITY AND NOTIFICATION PREFERENCES
+# ============================================================
+
+@app.get("/api/dashboard/stats")
+def profile_stats(user: dict = Depends(current_user)):
+    identifications = q(
+        "SELECT COUNT(*) AS count FROM identifications WHERE user_id = %s",
+        (user["id"],),
+        one=True
+    )
+    community_posts = q(
+        "SELECT COUNT(*) AS count FROM community_posts WHERE user_id = %s",
+        (user["id"],),
+        one=True
+    )
+    member_since = q(
+        "SELECT created_at FROM users WHERE id = %s",
+        (user["id"],),
+        one=True
+    )
+    return {
+        "identifications": int(identifications["count"] if identifications else 0),
+        "community_posts": int(community_posts["count"] if community_posts else 0),
+        "member_since": member_since["created_at"] if member_since else None,
+    }
+
+
+@app.get("/api/notifications/preferences")
+def notification_preferences(user: dict = Depends(current_user)):
+    row = q(
+        """
+        SELECT *
+        FROM user_notification_preferences
+        WHERE user_id = %s
+        """,
+        (user["id"],),
+        one=True
+    )
+    if not row:
+        row = q(
+            """
+            INSERT INTO user_notification_preferences (user_id)
+            VALUES (%s)
+            RETURNING *
+            """,
+            (user["id"],),
+            one=True,
+            commit=True
+        )
+    return {
+        "pest_alert_notifications": bool(row["pest_alert_notifications"]),
+        "agricultural_tips_updates": bool(row["agricultural_tips_updates"]),
+        "community_activity": bool(row["community_activity"]),
+    }
+
+
+@app.put("/api/notifications/preferences")
+def update_notification_preferences(
+    payload: dict,
+    user: dict = Depends(current_user)
+):
+    allowed = {
+        "pest_alert_notifications": True,
+        "agricultural_tips_updates": True,
+        "community_activity": False,
+    }
+    current = notification_preferences(user)
+    values = {
+        key: bool(payload[key]) if key in payload else current[key]
+        for key in allowed
+    }
+    row = q(
+        """
+        INSERT INTO user_notification_preferences (
+            user_id,
+            pest_alert_notifications,
+            agricultural_tips_updates,
+            community_activity
+        )
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (user_id)
+        DO UPDATE SET
+            pest_alert_notifications = EXCLUDED.pest_alert_notifications,
+            agricultural_tips_updates = EXCLUDED.agricultural_tips_updates,
+            community_activity = EXCLUDED.community_activity
+        RETURNING *
+        """,
+        (
+            user["id"],
+            values["pest_alert_notifications"],
+            values["agricultural_tips_updates"],
+            values["community_activity"],
+        ),
+        one=True,
+        commit=True
+    )
+    return {
+        "pest_alert_notifications": bool(row["pest_alert_notifications"]),
+        "agricultural_tips_updates": bool(row["agricultural_tips_updates"]),
+        "community_activity": bool(row["community_activity"]),
+    }
 
 
 # ============================================================
@@ -1642,7 +1775,7 @@ def alerts(
 
 @app.get("/api/community")
 def community(
-    _: dict = Depends(current_user)
+    user: dict = Depends(current_user)
 ):
 
     return q(
@@ -1658,13 +1791,15 @@ def community(
                 ELSE NULL
             END AS image_url,
             cp.created_at,
+                cp.user_id = %s AS is_owner,
             u.full_name,
             u.user_type
         FROM community_posts cp
         JOIN users u
             ON u.id = cp.user_id
         ORDER BY cp.created_at DESC
-        """
+        """,
+        (user["id"],),
     )
 
 
@@ -1771,15 +1906,10 @@ async def _store_community_image(upload: StarletteUploadFile) -> str:
         await upload.close()
 
 
-@app.post("/api/community")
-async def post(
-    request: Request,
-    user: dict = Depends(current_user),
-):
+async def _read_community_post_fields(request: Request):
     image = None
-    if request.headers.get("content-type", "").startswith(
-        "multipart/form-data"
-    ):
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("multipart/form-data"):
         try:
             form = await request.form()
         except Exception as error:
@@ -1793,9 +1923,7 @@ async def post(
         image_field = form.get("image")
         if isinstance(image_field, StarletteUploadFile):
             image = image_field
-    elif request.headers.get("content-type", "").startswith(
-        "application/json"
-    ):
+    elif content_type.startswith("application/json"):
         try:
             payload = await request.json()
         except json.JSONDecodeError as error:
@@ -1831,12 +1959,32 @@ async def post(
         category = "Experiences"
 
     if not title or not content:
-
         raise HTTPException(
             status_code=400,
-            detail="Title and content are required"
+            detail="Title and content are required",
         )
 
+    return title, content, category, image
+
+
+def _remove_community_image(image_path: Optional[str]) -> None:
+    if not image_path or not image_path.startswith("community/"):
+        return
+    stored_image = os.path.join(COMMUNITY_UPLOAD_DIR, os.path.basename(image_path))
+    try:
+        os.remove(stored_image)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.exception("Could not remove a community post image.")
+
+
+@app.post("/api/community")
+async def post(
+    request: Request,
+    user: dict = Depends(current_user),
+):
+    title, content, category, image = await _read_community_post_fields(request)
     image_path = (
         await _store_community_image(image)
         if image is not None
@@ -1866,23 +2014,103 @@ async def post(
             commit=True,
         )
     except Exception:
-        if image_path is not None:
-            stored_image = os.path.join(UPLOAD_DIR, *image_path.split("/"))
-            try:
-                os.remove(stored_image)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.exception(
-                    "Could not remove community image after post insertion failed."
-                )
+        _remove_community_image(image_path)
         raise
 
     response = dict(result)
     response["image_url"] = (
         f"/uploads/{image_path}" if image_path is not None else None
     )
+    response["is_owner"] = True
     return response
+
+
+@app.put("/api/community/{post_id}")
+async def update_community_post(
+    post_id: int,
+    request: Request,
+    user: dict = Depends(current_user),
+):
+    title, content, category, image = await _read_community_post_fields(request)
+    existing = q(
+        """
+        SELECT image_path
+        FROM community_posts
+        WHERE id = %s AND user_id = %s
+        """,
+        (post_id, user["id"]),
+        one=True,
+    )
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Community post not found.")
+
+    image_path = (
+        await _store_community_image(image)
+        if image is not None
+        else None
+    )
+    try:
+        result = q(
+            """
+            UPDATE community_posts
+            SET title = %s,
+                content = %s,
+                category = %s,
+                image_path = COALESCE(%s, image_path)
+            WHERE id = %s AND user_id = %s
+            RETURNING *
+            """,
+            (
+                title,
+                content,
+                category,
+                image_path,
+                post_id,
+                user["id"],
+            ),
+            one=True,
+            commit=True,
+        )
+    except Exception:
+        _remove_community_image(image_path)
+        raise
+
+    if result is None:
+        _remove_community_image(image_path)
+        raise HTTPException(status_code=404, detail="Community post not found.")
+
+    if image_path is not None:
+        _remove_community_image(existing.get("image_path"))
+
+    response = dict(result)
+    response["image_url"] = (
+        f"/uploads/{response['image_path']}"
+        if response.get("image_path")
+        else None
+    )
+    response["is_owner"] = True
+    return response
+
+
+@app.delete("/api/community/{post_id}", status_code=204)
+def delete_community_post(
+    post_id: int,
+    user: dict = Depends(current_user),
+):
+    result = q(
+        """
+        DELETE FROM community_posts
+        WHERE id = %s AND user_id = %s
+        RETURNING image_path
+        """,
+        (post_id, user["id"]),
+        one=True,
+        commit=True,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Community post not found.")
+
+    _remove_community_image(result.get("image_path"))
 
 
 # ============================================================

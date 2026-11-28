@@ -50,12 +50,6 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _oauth(String provider) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$provider login is not configured. OAuth credentials are required.')),
-    );
-  }
-
   Future<void> _showForgotPassword() async {
     final reset = await showDialog<bool>(
       context: context,
@@ -128,20 +122,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 shape: const StadiumBorder(),
               ),
               child: Text(_loading ? 'Signing in...' : 'Login'),
-            ),
-            const SizedBox(height: 16),
-            const Center(child: Text('or', style: TextStyle(color: AppColors.muted))),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: () => _oauth('Google'),
-              icon: const Icon(Icons.g_mobiledata),
-              label: const Text('Continue with Google'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: () => _oauth('Facebook'),
-              icon: const Icon(Icons.facebook),
-              label: const Text('Continue with Facebook'),
             ),
             const SizedBox(height: 16),
             Center(
